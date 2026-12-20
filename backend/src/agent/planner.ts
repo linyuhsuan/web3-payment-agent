@@ -104,6 +104,7 @@ export async function runPlanner(
             amountUSDT: args.amountUSDT as number | undefined,
             amountETH: args.amountETH as number | undefined,
             gasFeeNative: tx.gasEstimate.totalFeeNative,
+            gasFeeSymbol: tx.gasEstimate.nativeSymbol,
             transaction: tx.tx,
           });
         }
@@ -117,9 +118,7 @@ export async function runPlanner(
             transferTo: args.transferTo as string,
             transferAmount: args.transferAmount as number,
             txCount: swap.txCount,
-            approveTx: swap.approveTx,
-            swapTx: swap.swapTx,
-            transferTx: swap.transferTx,
+            steps: swap.steps,
           });
         }
 

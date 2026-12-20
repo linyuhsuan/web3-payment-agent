@@ -1,4 +1,4 @@
-import type { SupportedChain } from "../web3/constants";
+import { hasNativeEth, type SupportedChain } from "../web3/constants";
 import { estimateGas, type EstimateGasResult } from "./estimateGas";
 import { type GetBalancesResult } from "./getBalances";
 
@@ -25,13 +25,16 @@ export async function selectChain(input: SelectChainInput): Promise<SelectChainR
 
   const eligibleChains = Object.entries(balancesMap ?? {})
     .filter((entry): entry is [SupportedChain, GetBalancesResult["balances"][SupportedChain]] => {
-      const [_, balance] = entry as [SupportedChain, GetBalancesResult["balances"][SupportedChain]];
+      const [chain, balance] = entry as [SupportedChain, GetBalancesResult["balances"][SupportedChain]];
       if (balance.hasError) return false;
       if (targetToken === "ETH") {
+        // Polygon 的原生幣是 POL，不能直接轉 ETH
+        if (!hasNativeEth(chain)) return false;
         // Need enough ETH to cover transfer amount + ~5% buffer for gas
         return Number(balance.eth) >= (amountETH ?? 0) * 1.05;
       }
-      return Number(balance.usdt) >= (amountUSDT ?? 0) && Number(balance.eth) > 0;
+      // USDT 轉帳：需有足夠 USDT，並有該鏈原生幣（ETH 或 POL）付 gas
+      return Number(balance.usdt) >= (amountUSDT ?? 0) && Number(balance.native) > 0;
     })
     .map(([chain]) => chain);
 
@@ -69,11 +72,12 @@ export async function selectChain(input: SelectChainInput): Promise<SelectChainR
     throw new Error(`[selectChain] Gas estimation failed on all eligible chains: ${eligibleChains.join(", ")}`);
   }
 
-  gasByChain.sort((a, b) => BigInt(a.totalFeeWei) < BigInt(b.totalFeeWei) ? -1 : 1);
+  // 各鏈原生幣不同（ETH / POL），wei 不能互比；一律以 USD 手續費排序
+  gasByChain.sort((a, b) => a.totalFeeUSD - b.totalFeeUSD);
 
   const selectedChain = gasByChain[0].chain;
   console.log(
-    `[selectChain] selected=${selectedChain} targetToken=${targetToken} candidates=${eligibleChains.join(",")}`
+    `[selectChain] selected=${selectedChain} targetToken=${targetToken} candidates=${eligibleChains.join(",")} feesUSD=${gasByChain.map((g) => `${g.chain}:${g.totalFeeUSD.toFixed(4)}`).join(",")}`
   );
 
   return { selectedChain, gasByChain };

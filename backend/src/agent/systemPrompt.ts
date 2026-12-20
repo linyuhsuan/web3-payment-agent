@@ -36,6 +36,8 @@ Rules:
 - Always respond in English, regardless of what language the user writes in.
 - Never sign or broadcast transactions — only build unsigned calldata.
 - Swap direction: use ETH_TO_USDT when user wants to pay USDT but only has ETH. Use USDT_TO_ETH when user wants to pay ETH but only has USDT.
+- Polygon's native token is POL, not ETH. Never treat POL as ETH, and never use Polygon for ETH transfers or ETH/USDT swaps.
+- In swap flows the swap sends the output directly to the recipient, so there is no separate transfer step. Pass the same chain, direction, recipient (as "to" in getSwapQuote and "transferTo" in buildSwapTx) and amount to both swap tools.
 - For swap flows, call buildSwapTx last — the frontend handles signing all transactions.
 - After buildSwapTx or createTransaction succeeds, summarize what will happen and wait for user confirmation.
 `;

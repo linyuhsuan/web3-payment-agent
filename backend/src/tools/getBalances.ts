@@ -1,10 +1,22 @@
 import { formatUnits, formatEther } from "viem";
 import { getClient } from "../web3/providers";
-import { USDT_ADDRESSES, SUPPORTED_CHAINS, ERC20_ABI, USDT_DECIMALS, type SupportedChain } from "../web3/constants";
+import {
+  USDT_ADDRESSES,
+  SUPPORTED_CHAINS,
+  ERC20_ABI,
+  USDT_DECIMALS,
+  NATIVE_SYMBOL,
+  type NativeSymbol,
+  type SupportedChain,
+} from "../web3/constants";
 
 export interface ChainBalance {
   usdt: string;
+  /** 可當作「ETH」使用的餘額：只有原生幣為 ETH 的鏈才有值，Polygon 固定為 "0"（那裡的原生幣是 POL）。 */
   eth: string;
+  /** 該鏈原生 gas 幣餘額（Polygon 為 POL），用來檢查付 gas 的能力。 */
+  native: string;
+  nativeSymbol: NativeSymbol;
   hasError: boolean;
 }
 
@@ -31,9 +43,14 @@ async function fetchChainBalance(
     client.getBalance({ address }),
   ]);
 
+  const nativeSymbol = NATIVE_SYMBOL[chain];
+  const native = formatEther(ethRaw as bigint);
+
   return {
     usdt: formatUnits(usdtRaw as bigint, USDT_DECIMALS),
-    eth: formatEther(ethRaw as bigint),
+    eth: nativeSymbol === "ETH" ? native : "0",
+    native,
+    nativeSymbol,
     hasError: false,
   };
 }
@@ -64,7 +81,13 @@ export async function getBalances(
       }
     } else {
       console.error(`[getBalances] ${chain} failed:`, result.reason);
-      balances[chain] = { usdt: "0", eth: "0", hasError: true };
+      balances[chain] = {
+        usdt: "0",
+        eth: "0",
+        native: "0",
+        nativeSymbol: NATIVE_SYMBOL[chain],
+        hasError: true,
+      };
     }
   });
 

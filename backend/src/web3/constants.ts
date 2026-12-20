@@ -16,6 +16,24 @@ export const SUPPORTED_CHAINS: SupportedChain[] = [
   "polygon",
 ];
 
+export type NativeSymbol = "ETH" | "POL";
+
+/**
+ * 各鏈的原生 gas 幣。Polygon 的原生幣是 POL，不是 ETH：
+ * 那裡的 ETH 只是 ERC-20（WETH），不可當原生幣轉帳，也不能與 ETH 鏈的費用直接相加比較。
+ */
+export const NATIVE_SYMBOL: Record<SupportedChain, NativeSymbol> = {
+  ethereum: "ETH",
+  arbitrum: "ETH",
+  optimism: "ETH",
+  base: "ETH",
+  polygon: "POL",
+};
+
+export function hasNativeEth(chain: SupportedChain): boolean {
+  return NATIVE_SYMBOL[chain] === "ETH";
+}
+
 export const ERC20_ABI = [
   {
     name: "balanceOf",

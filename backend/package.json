@@ -11,7 +11,8 @@
     "db:down": "docker compose -f ../docker-compose.yml down",
     "migrate:create": "node-pg-migrate create -j sql --migration-filename-format index",
     "migrate:up": "node-pg-migrate up -j sql --envPath .env",
-    "migrate:down": "node-pg-migrate down -j sql --envPath .env"
+    "migrate:down": "node-pg-migrate down -j sql --envPath .env",
+    "verify:3a": "tsx scripts/verify/3a.ts"
   },
   "dependencies": {
     "@google/genai": "^1.0.0",

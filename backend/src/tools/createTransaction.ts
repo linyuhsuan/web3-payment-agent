@@ -1,6 +1,7 @@
 import { encodeFunctionData, parseEther, parseUnits } from "viem";
 import {
   ERC20_ABI,
+  NATIVE_SYMBOL,
   USDT_ADDRESSES,
   USDT_DECIMALS,
   type SupportedChain,
@@ -48,6 +49,11 @@ export async function createTransaction(
   }
 
   if (targetToken === "ETH") {
+    if (NATIVE_SYMBOL[chain] !== "ETH") {
+      throw new Error(
+        `[createTransaction] ETH is not the native token on ${chain} (native is ${NATIVE_SYMBOL[chain]}). Choose a different chain for an ETH transfer.`
+      );
+    }
     const amount = amountETH ?? 0;
     if (Number(chainBalance.eth) < amount) {
       throw new Error(
@@ -73,8 +79,10 @@ export async function createTransaction(
       `[createTransaction] Insufficient USDT on ${chain}. need=${amount}, have=${chainBalance.usdt}`
     );
   }
-  if (Number(chainBalance.eth) <= 0) {
-    throw new Error(`[createTransaction] Insufficient native token for gas on ${chain}`);
+  if (Number(chainBalance.native) <= 0) {
+    throw new Error(
+      `[createTransaction] Insufficient ${chainBalance.nativeSymbol} for gas on ${chain}`
+    );
   }
 
   const amountRaw = parseUnits(amount.toString(), USDT_DECIMALS);

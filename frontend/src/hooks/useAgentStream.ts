@@ -25,6 +25,8 @@ export interface AgentDecision {
   amountUSDT?: number;
   amountETH?: number;
   gasFeeNative: string;
+  /** 手續費幣別（Polygon 為 POL，其餘為 ETH） */
+  gasFeeSymbol?: string;
   transaction: UnsignedTx;
 }
 
@@ -34,9 +36,8 @@ export interface AgentSwapDecision {
   transferTo: string;
   transferAmount: number;
   txCount: number;
-  approveTx?: UnsignedTx;
-  swapTx: UnsignedTx;
-  transferTx: UnsignedTx;
+  /** 依序簽名與送出；swap 的輸出直接送給收款人，沒有額外的轉帳步驟 */
+  steps: { phase: "cancel" | "approve" | "swap"; tx: UnsignedTx }[];
 }
 
 const TOOL_TITLES: Record<string, string> = {
@@ -60,7 +61,7 @@ function toolDetail(tool: string, result: unknown): string {
     case "selectChain":
       return `Selected ${(r as Record<string, unknown>).selectedChain}`;
     case "estimateGas":
-      return `Gas: ${(r as Record<string, unknown>).totalFeeNative} ETH`;
+      return `Gas: ${(r as Record<string, unknown>).totalFeeNative} ${(r as Record<string, unknown>).nativeSymbol ?? "ETH"}`;
     case "createTransaction":
       return "Transaction ready";
     case "getSwapQuote":

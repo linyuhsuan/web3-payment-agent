@@ -31,7 +31,7 @@ const TOOL_DECLARATIONS: FunctionDeclaration[] = [
   },
   {
     name: "getBalances",
-    description: `Fetch USDT and ETH balances for a wallet across all supported chains: ${CHAIN_LIST}.`,
+    description: `Fetch USDT and ETH balances for a wallet across all supported chains: ${CHAIN_LIST}. Each chain also reports its native gas token balance. Polygon's native token is POL, not ETH, so its "eth" balance is always 0.`,
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -46,7 +46,7 @@ const TOOL_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: "selectChain",
     description:
-      "Pick the best chain for a transfer: must have enough balance and the lowest total gas cost.",
+      "Pick the best chain for a transfer: must have enough balance and the lowest total gas cost (compared in USD, since native tokens differ). Polygon is excluded for ETH transfers because its native token is POL.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -97,7 +97,7 @@ const TOOL_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: "getSwapQuote",
     description:
-      "Get a swap quote from Uniswap. Use when user wants to pay a token they don't have (ETH→USDT or USDT→ETH). Returns a quoteId for use with buildSwapTx.",
+      "Get a swap quote from Uniswap. Use when user wants to pay a token they don't have (ETH→USDT or USDT→ETH). The swap output is sent directly to the final recipient (`to`). Not available on Polygon (native token is POL). Returns a quoteId for use with buildSwapTx.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -113,7 +113,7 @@ const TOOL_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: "buildSwapTx",
     description:
-      "Build the unsigned swap + transfer transactions using a Uniswap quote. Call after getSwapQuote. Returns 2 txs (ETH→USDT) or 3 txs (USDT→ETH: approve + swap + transfer).",
+      "Build the unsigned transactions for a Uniswap quote. Call after getSwapQuote with exactly the same chain, direction, from, recipient and amount. The swap sends the output token straight to the recipient, so there is no separate transfer. Returns 1 tx for ETH→USDT (swap), or for USDT→ETH a swap preceded by an approve (and a reset when required) only if the allowance is insufficient.",
     parameters: {
       type: Type.OBJECT,
       properties: {

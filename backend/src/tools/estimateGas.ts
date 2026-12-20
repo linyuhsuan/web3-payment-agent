@@ -10,6 +10,7 @@ import {
 } from "../web3/constants";
 import { getClient } from "../web3/providers";
 import { getNativeUsdPrice } from "../web3/prices";
+import { toDecimalString } from "../web3/amounts";
 
 /**
  * L2 的 L1 data fee（以原生幣 wei 計）。
@@ -90,14 +91,14 @@ export async function estimateGas(input: EstimateGasInput): Promise<EstimateGasR
       from,
       to,
       data: "0x",
-      value: parseEther((amountETH ?? 0).toString()),
+      value: parseEther(toDecimalString(amountETH ?? 0)),
     };
   } else {
     const tokenAddress = USDT_ADDRESSES[chain] as `0x${string}`;
     const data = encodeFunctionData({
       abi: ERC20_ABI,
       functionName: "transfer",
-      args: [to, parseUnits((amountUSDT ?? 0).toString(), USDT_DECIMALS)],
+      args: [to, parseUnits(toDecimalString(amountUSDT ?? 0), USDT_DECIMALS)],
     });
     txForEstimate = {
       from,

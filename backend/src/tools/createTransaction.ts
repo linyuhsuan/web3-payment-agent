@@ -8,6 +8,7 @@ import {
 } from "../web3/constants";
 import { estimateGas } from "./estimateGas";
 import { getBalances } from "./getBalances";
+import { toDecimalString } from "../web3/amounts";
 
 export interface CreateTransactionInput {
   from: `0x${string}`;
@@ -60,7 +61,7 @@ export async function createTransaction(
         `[createTransaction] Insufficient ETH on ${chain}. need=${amount}, have=${chainBalance.eth}`
       );
     }
-    const amountRaw = parseEther(amount.toString());
+    const amountRaw = parseEther(toDecimalString(amount));
     const gasEstimate = await estimateGas({ chain, from, to, targetToken: "ETH", amountETH: amount });
     console.log(`[createTransaction] ETH chain=${chain} from=${from} to=${to} amountETH=${amount}`);
     return {
@@ -85,7 +86,7 @@ export async function createTransaction(
     );
   }
 
-  const amountRaw = parseUnits(amount.toString(), USDT_DECIMALS);
+  const amountRaw = parseUnits(toDecimalString(amount), USDT_DECIMALS);
   const tokenAddress = USDT_ADDRESSES[chain] as `0x${string}`;
   const data = encodeFunctionData({
     abi: ERC20_ABI,

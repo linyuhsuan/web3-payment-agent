@@ -1,24 +1,41 @@
 import { Router } from "express";
-import { isAddress } from "viem";
+import { z } from "zod";
 import { runPlanner } from "../agent/planner";
 import { getSession, setSession } from "../agent/sessions";
+import { asyncHandler } from "../middleware/errors";
+import { resolveUser } from "../middleware/auth";
+import { agentLimiter } from "../middleware/rateLimit";
 
 const router = Router();
 const PLANNER_TIMEOUT_MS = 120_000;
 
-// SSE route — error middleware cannot set headers after stream opens,
-// so validation errors are returned as JSON before the stream starts.
-router.post("/", async (req, res) => {
-  const { message, walletAddress } = req.body as {
-    message?: string;
-    walletAddress?: string;
-  };
-  if (typeof message !== "string" || !message.trim())
-    return void res.status(400).json({ error: "Invalid message" });
-  if (typeof walletAddress !== "string" || !isAddress(walletAddress))
-    return void res.status(400).json({ error: "Invalid walletAddress" });
+const bodySchema = z.object({
+  message: z.string().trim().min(1).max(2000),
+  // 過渡期：AUTH_ENFORCED 未開且沒有 token 時，才會用到這個欄位
+  walletAddress: z.string().optional(),
+});
 
-  const session = getSession(walletAddress);
+// SSE route — error middleware cannot set headers after stream opens,
+// so validation and authentication errors are returned as JSON before the stream starts.
+router.post(
+  "/",
+  // 1) 驗證請求內容與身分（身分以 token 為準；請求裡的 walletAddress 與 token 不符會被拒絕）
+  asyncHandler(async (req, res, next) => {
+    const { message, walletAddress } = bodySchema.parse(req.body);
+    await resolveUser(req, walletAddress);
+    res.locals.message = message;
+    next();
+  }),
+  // 2) 依已驗證的地址限流（LLM 呼叫有成本）
+  agentLimiter,
+  // 3) 開始串流
+  asyncHandler(async (req, res) => {
+    await handle(req.userAddress as string, res.locals.message as string, res);
+  })
+);
+
+async function handle(address: string, message: string, res: import("express").Response) {
+  const session = await getSession(address);
   session.lastAccess = Date.now();
 
   res.setHeader("Content-Type", "text/event-stream");
@@ -43,12 +60,12 @@ router.post("/", async (req, res) => {
     );
 
     const updatedMessages = await Promise.race([
-      runPlanner(initialMessages, walletAddress as `0x${string}`, (event) => send(event.type, event)),
+      runPlanner(initialMessages, address as `0x${string}`, (event) => send(event.type, event)),
       timeout,
     ]);
 
     session.messages = updatedMessages;
-    setSession(walletAddress, session);
+    await setSession(address, session);
   } catch (err) {
     console.error("[/api/agent]", err);
     send("error", {
@@ -60,6 +77,6 @@ router.post("/", async (req, res) => {
     clearInterval(keepalive);
     res.end();
   }
-});
+}
 
 export default router;

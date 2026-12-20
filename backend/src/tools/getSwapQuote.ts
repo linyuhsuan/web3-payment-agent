@@ -9,6 +9,8 @@ import {
 } from "../web3/constants";
 import { CHAIN_IDS } from "../web3/providers";
 import { uniswapPost } from "../web3/uniswapApi";
+import { loadQuote, saveQuote } from "./quoteStore";
+import { toDecimalString } from "../web3/amounts";
 
 const NATIVE_ETH = "0x0000000000000000000000000000000000000000";
 const QUOTE_TTL_MS = 30_000;
@@ -50,7 +52,6 @@ export interface CacheEntry {
   expiry: number;
 }
 
-export const quoteCache = new Map<string, CacheEntry>();
 
 function safeParseJson(text: string): Record<string, unknown> | null {
   try {
@@ -74,14 +75,8 @@ function classifyUniswapError(status: number, body: string, chain: SupportedChai
   return `Could not get a swap quote for ${directionLabel} on ${chain}. Please try again.`;
 }
 
-export function getCachedQuote(quoteId: string): CacheEntry | null {
-  const entry = quoteCache.get(quoteId);
-  if (!entry) return null;
-  if (Date.now() > entry.expiry) {
-    quoteCache.delete(quoteId);
-    return null;
-  }
-  return entry;
+export async function getCachedQuote(quoteId: string): Promise<CacheEntry | null> {
+  return loadQuote(quoteId);
 }
 
 export async function getSwapQuote(input: GetSwapQuoteInput): Promise<GetSwapQuoteResult> {
@@ -104,8 +99,8 @@ export async function getSwapQuote(input: GetSwapQuoteInput): Promise<GetSwapQuo
   // EXACT_OUTPUT: specify how much output token we want
   const amountRaw =
     direction === "ETH_TO_USDT"
-      ? parseUnits(amountOut.toString(), USDT_DECIMALS).toString()
-      : parseUnits(amountOut.toString(), 18).toString(); // ETH has 18 decimals
+      ? parseUnits(toDecimalString(amountOut), USDT_DECIMALS).toString()
+      : parseUnits(toDecimalString(amountOut), 18).toString(); // ETH has 18 decimals
 
   const body = {
     type: "EXACT_OUTPUT",
@@ -163,19 +158,23 @@ export async function getSwapQuote(input: GetSwapQuoteInput): Promise<GetSwapQuo
     recipient: to,
   };
 
-  quoteCache.set(quoteId, {
-    result,
-    quoteResponse,
-    bound: {
-      chain,
-      direction,
-      swapper: from,
-      recipient: to,
-      amountOut,
-      maxAmountInRaw: BigInt(maxAmountInRaw),
+  await saveQuote(
+    quoteId,
+    {
+      result,
+      quoteResponse,
+      bound: {
+        chain,
+        direction,
+        swapper: from,
+        recipient: to,
+        amountOut,
+        maxAmountInRaw: BigInt(maxAmountInRaw),
+      },
+      expiry: Date.now() + QUOTE_TTL_MS,
     },
-    expiry: Date.now() + QUOTE_TTL_MS,
-  });
+    chainId
+  );
 
   console.log(
     `[getSwapQuote] direction=${direction} chain=${chain} amountIn=${result.amountIn} maxAmountIn=${result.maxAmountIn} amountOut=${amountOut} recipient=${to} gasFeeUSD=${gasFeeUSD}`

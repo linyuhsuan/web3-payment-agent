@@ -78,7 +78,7 @@ export async function buildSwapTx(input: BuildSwapTxInput): Promise<BuildSwapTxR
   const { quoteId, chain, from, transferTo, transferAmount, direction } = input;
 
   // Retrieve cached quote; reject if expired so user sees current prices
-  const cached = getCachedQuote(quoteId);
+  const cached = await getCachedQuote(quoteId);
   if (!cached) {
     throw new Error(
       "Swap quote has expired (quotes are valid for 30 seconds). Please send your request again to get a fresh quote."

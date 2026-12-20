@@ -305,8 +305,11 @@ export async function transitionStep(db: Db, input: TransitionStepInput): Promis
 
   if (input.to === "SIGNING") {
     // 已取消、過期或結束的支付單，不能再要求使用者簽名
-    const p = await getPayment(db, current.paymentId);
-    if (!p) throw new NotFoundError("payment", current.paymentId);
+    // FOR SHARE：與取消支付單（FOR UPDATE）互斥。兩者同時發生時，其中一方會等另一方提交，
+    // 之後再看到最新狀態，所以不會出現「支付單已取消、步驟卻在簽名中」。
+    const pr = await db.query(`SELECT * FROM payments WHERE id = $1 FOR SHARE`, [current.paymentId]);
+    if (pr.rowCount === 0) throw new NotFoundError("payment", current.paymentId);
+    const p = toPayment(pr.rows[0]);
     if (p.status !== "AWAITING_SIGNATURE" && p.status !== "PROCESSING") {
       throw new PaymentNotActiveError(p.id, p.status);
     }

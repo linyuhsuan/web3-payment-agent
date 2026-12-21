@@ -1,6 +1,11 @@
+import { randomUUID } from "node:crypto";
+import { withTransaction } from "../db/pool";
 import { paymentIntentSchema, toBaseUnits, type Route } from "./intent";
 import { collectResolvedRecipients, evaluatePolicy, getPolicyLimits, PolicyViolationError } from "./policy";
-import { signDraft } from "./draft";
+import { createPayment } from "./repository";
+
+/** 提議後多久內要確認；逾時由 Watcher 轉為 EXPIRED（階段 D） */
+export const PAYMENT_TTL_MS = 15 * 60 * 1000;
 
 export interface ProposeIntentInput {
   chain: "ethereum" | "arbitrum" | "optimism" | "base" | "polygon";
@@ -11,8 +16,9 @@ export interface ProposeIntentInput {
 }
 
 /**
- * 模型呼叫的 proposeIntent：把模型的「提議」轉成伺服器核准的付款草稿。
+ * 模型呼叫的 proposeIntent：把模型的「提議」轉成伺服器核准、已存入資料庫的支付單（CREATED）。
  * 模型只提供人類可讀的幾個欄位；滑點、收款人解析方式、估值等都由伺服器決定，模型無法指定。
+ * 內容只存在後端，前端與模型之後只拿 paymentId，沒有可以被改的內容。
  * 失敗（Policy 不允許）以 PolicyViolationError 回報，模型會看到原因並向使用者說明。
  */
 export async function proposeIntent(
@@ -40,11 +46,20 @@ export async function proposeIntent(
     { userAddress: ctx.userAddress, resolvedRecipients: collectResolvedRecipients(ctx.messages) },
     limits
   );
-  const { draft, signature } = signDraft(ctx.userAddress, intent, warnings);
+
+  // 每次提議都是獨立的一筆：隨機 key。沒確認的提議不會有任何效果，只會過期。
+  const { payment } = await withTransaction((c) =>
+    createPayment(c, {
+      userAddress: ctx.userAddress,
+      idempotencyKey: `agent-${randomUUID()}`,
+      intent,
+      expiresAt: new Date(Date.now() + PAYMENT_TTL_MS),
+    })
+  );
 
   return {
-    draft,
-    signature,
+    paymentId: payment.id,
+    expiresAt: payment.expiresAt.toISOString(),
     summary: {
       chain: intent.chain,
       token: intent.token,

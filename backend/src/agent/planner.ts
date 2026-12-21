@@ -14,7 +14,7 @@ export type AgentEventType =
   | "text"
   | "decision"
   | "swap_decision"
-  | "intent_draft"
+  | "payment_proposed"
   | "error"
   | "done";
 
@@ -98,9 +98,9 @@ export async function runPlanner(
         const result = await executor(boundArgs, { userAddress: walletAddress, messages });
         onEvent({ type: "tool_result", tool: name, result });
 
-        // 已通過 Policy 並簽章的付款草稿：前端用它呼叫 POST /payments
+        // 已通過 Policy 並建立好的支付單（CREATED）：前端拿 paymentId 讓使用者確認
         if (name === "proposeIntent") {
-          onEvent({ type: "intent_draft", ...(result as Record<string, unknown>) });
+          onEvent({ type: "payment_proposed", ...(result as Record<string, unknown>) });
         }
 
         if (name === "createTransaction") {

@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
-import { asyncHandler, AppError } from "../middleware/errors";
+import { asyncHandler } from "../middleware/errors";
 import { resolveUser } from "../middleware/auth";
 import { paymentLimiter } from "../middleware/rateLimit";
 import { getPool } from "../db/pool";
@@ -8,7 +8,6 @@ import { listPayments } from "../payments/repository";
 import {
   cancelPayment,
   confirmPayment,
-  createPaymentFromDraft,
   getPaymentView,
   reportRejected,
   startSigning,
@@ -27,21 +26,6 @@ router.use(paymentLimiter);
 
 const idParam = z.string().uuid();
 const stepParam = z.coerce.number().int().min(0).max(20);
-
-const createBody = z.object({ draft: z.unknown(), signature: z.string() });
-
-router.post(
-  "/",
-  asyncHandler(async (req, res) => {
-    const key = req.header("Idempotency-Key");
-    if (!key || key.length < 8 || key.length > 128) {
-      throw new AppError(400, "Idempotency-Key header (8-128 characters) is required");
-    }
-    const body = createBody.parse(req.body);
-    const { payment, created } = await createPaymentFromDraft(req.userAddress as string, key, body.draft, body.signature);
-    res.status(created ? 201 : 200).json({ payment });
-  })
-);
 
 router.get(
   "/",

@@ -9,7 +9,6 @@ import { fromBaseUnits, paymentIntentSchema, type PaymentIntent } from "./intent
 import { simulateAndCheckBalances, verifyStepsMatchIntent, PreflightError, type PreparedTx, type QuoteFacts } from "./preflight";
 import {
   addSteps,
-  createPayment,
   getPayment,
   getSteps,
   transitionPayment,
@@ -18,10 +17,8 @@ import {
   type PaymentStep,
 } from "./repository";
 import { NotFoundError, StaleStateError, type StepKind } from "./states";
-import { verifyDraft } from "./draft";
+import { checkDailyLimit, getPolicyLimits } from "./policy";
 import { AppError } from "../middleware/errors";
-
-const PAYMENT_TTL_MS = 15 * 60 * 1000;
 
 const PHASE_TO_KIND: Record<SwapStepPhase, StepKind> = {
   cancel: "CANCEL_APPROVAL",
@@ -34,24 +31,6 @@ export async function loadOwnedPayment(id: string, user: string): Promise<Paymen
   const p = await getPayment(getPool(), id);
   if (!p || p.userAddress !== user.toLowerCase()) throw new NotFoundError("payment", id);
   return p;
-}
-
-/** 以後端核准並簽章的草稿建立支付單（需要 Idempotency-Key） */
-export async function createPaymentFromDraft(
-  user: string,
-  idempotencyKey: string,
-  rawDraft: unknown,
-  signature: unknown
-): Promise<{ payment: Payment; created: boolean }> {
-  const draft = verifyDraft(user, rawDraft, signature);
-  return withTransaction((c) =>
-    createPayment(c, {
-      userAddress: user,
-      idempotencyKey,
-      intent: draft.intent,
-      expiresAt: new Date(Date.now() + PAYMENT_TTL_MS),
-    })
-  );
 }
 
 interface BuiltSteps {
@@ -136,6 +115,9 @@ export async function confirmPayment(user: string, paymentId: string): Promise<P
 
   try {
     return await withTransaction(async (c) => {
+      // 同一使用者的確認一次一個：鎖住之後再檢查 24 小時累計，避免兩筆同時確認一起衝破上限
+      await c.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`confirm:${payment.userAddress}`]);
+      await checkDailyLimit(c, payment.userAddress, intent.estimatedUsd ?? 0, getPolicyLimits(), payment.id);
       payment = await transitionPayment(c, {
         id: payment.id,
         to: "AWAITING_SIGNATURE",

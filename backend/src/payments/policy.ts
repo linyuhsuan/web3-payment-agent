@@ -1,5 +1,6 @@
 import { zeroAddress } from "viem";
-import { query } from "../db/pool";
+import type { Pool, PoolClient } from "pg";
+import { getPool } from "../db/pool";
 import { USDT_ADDRESSES } from "../web3/constants";
 import { getNativeUsdPrice } from "../web3/prices";
 import { fromBaseUnits, type PaymentIntent } from "./intent";
@@ -35,6 +36,31 @@ export function getPolicyLimits(): PolicyLimits {
         .filter(Boolean)
     ),
   };
+}
+
+/**
+ * 24 小時累計上限：只計「已確認」的支付單（離開 CREATED 之後），
+ * 否則使用者多提議幾次、卻沒有確認，就會被誤擋。
+ * 提議時先檢查一次讓使用者早點知道；確認時（在鎖內）還要再檢查一次，那次才是有效的防線。
+ */
+export async function checkDailyLimit(
+  db: Pool | PoolClient,
+  userAddress: string,
+  usd: number,
+  limits: PolicyLimits = getPolicyLimits(),
+  excludePaymentId?: string
+): Promise<void> {
+  const day = await db.query<{ total: string }>(
+    `SELECT COALESCE(SUM((intent->>'estimatedUsd')::numeric), 0) AS total
+       FROM payments
+      WHERE user_address = $1 AND created_at > now() - interval '24 hours'
+        AND status NOT IN ('CREATED', 'CANCELLED', 'EXPIRED', 'FAILED')
+        AND ($2::uuid IS NULL OR id <> $2::uuid)`,
+    [userAddress.toLowerCase(), excludePaymentId ?? null]
+  );
+  if (Number(day.rows[0].total) + usd > limits.maxUsdPerDay) {
+    throw new PolicyViolationError("DAILY_LIMIT_EXCEEDED", `This payment would exceed the 24-hour limit of $${limits.maxUsdPerDay}`);
+  }
 }
 
 /** 本次對話中由 resolveIdentity 解析過的收款人（地址 → 解析方式） */
@@ -84,19 +110,10 @@ export async function evaluatePolicy(
   if (usd > limits.maxUsdPerPayment) {
     throw new PolicyViolationError("AMOUNT_TOO_HIGH", `Amount ~$${usd.toFixed(2)} exceeds the per-payment limit of $${limits.maxUsdPerPayment}`);
   }
-  const day = await query<{ total: string }>(
-    `SELECT COALESCE(SUM((intent->>'estimatedUsd')::numeric), 0) AS total
-       FROM payments
-      WHERE user_address = $1 AND created_at > now() - interval '24 hours'
-        AND status NOT IN ('CANCELLED', 'EXPIRED', 'FAILED')`,
-    [ctx.userAddress.toLowerCase()]
-  );
-  if (Number(day.rows[0].total) + usd > limits.maxUsdPerDay) {
-    throw new PolicyViolationError("DAILY_LIMIT_EXCEEDED", `This payment would exceed the 24-hour limit of $${limits.maxUsdPerDay}`);
-  }
+  await checkDailyLimit(getPool(), ctx.userAddress, usd, limits);
 
   // 5. 首次收款人提醒（不阻擋，讓使用者在確認畫面看到）
-  const seen = await query(
+  const seen = await getPool().query(
     `SELECT 1 FROM payments
       WHERE user_address = $1 AND status = 'COMPLETED' AND lower(intent->'recipient'->>'address') = $2
       LIMIT 1`,

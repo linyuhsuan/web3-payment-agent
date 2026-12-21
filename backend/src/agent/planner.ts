@@ -1,7 +1,7 @@
 import { GoogleGenAI } from "@google/genai";
 import type { Content, Part } from "@google/genai";
 import { isAddress } from "viem";
-import { TOOLS, EXECUTORS, type ToolInput } from "./toolRegistry";
+import { getTools, getPaymentFlow, EXECUTORS, type ToolInput } from "./toolRegistry";
 import { SYSTEM_PROMPT } from "./systemPrompt";
 import type { CreateTransactionResult } from "../tools/createTransaction";
 import type { BuildSwapTxResult } from "../tools/buildSwapTx";
@@ -14,6 +14,7 @@ export type AgentEventType =
   | "text"
   | "decision"
   | "swap_decision"
+  | "payment_proposed"
   | "error"
   | "done";
 
@@ -46,14 +47,17 @@ export async function runPlanner(
   }
 
   const messages: Content[] = [...conversationHistory];
+  // legacy：模型直接建交易；intent：模型只能提議，交易由 Orchestrator 在使用者確認後產生
+  const flow = getPaymentFlow();
+  const tools = getTools(flow);
 
   for (let i = 0; i < MAX_ITERATIONS; i++) {
     const response = await ai.models.generateContent({
       model: "gemini-2.5-flash",
       contents: messages,
       config: {
-        systemInstruction: SYSTEM_PROMPT(walletAddress),
-        tools: TOOLS,
+        systemInstruction: SYSTEM_PROMPT(walletAddress, flow),
+        tools,
         maxOutputTokens: 1024,
       },
     });
@@ -91,8 +95,13 @@ export async function runPlanner(
             { code: "UNKNOWN_TOOL" }
           );
         }
-        const result = await executor(boundArgs);
+        const result = await executor(boundArgs, { userAddress: walletAddress, messages });
         onEvent({ type: "tool_result", tool: name, result });
+
+        // 已通過 Policy 並建立好的支付單（CREATED）：前端拿 paymentId 讓使用者確認
+        if (name === "proposeIntent") {
+          onEvent({ type: "payment_proposed", ...(result as Record<string, unknown>) });
+        }
 
         if (name === "createTransaction") {
           const tx = result as CreateTransactionResult;
@@ -104,6 +113,7 @@ export async function runPlanner(
             amountUSDT: args.amountUSDT as number | undefined,
             amountETH: args.amountETH as number | undefined,
             gasFeeNative: tx.gasEstimate.totalFeeNative,
+            gasFeeSymbol: tx.gasEstimate.nativeSymbol,
             transaction: tx.tx,
           });
         }
@@ -117,9 +127,7 @@ export async function runPlanner(
             transferTo: args.transferTo as string,
             transferAmount: args.transferAmount as number,
             txCount: swap.txCount,
-            approveTx: swap.approveTx,
-            swapTx: swap.swapTx,
-            transferTx: swap.transferTx,
+            steps: swap.steps,
           });
         }
 

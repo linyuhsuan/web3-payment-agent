@@ -7,7 +7,7 @@ interface SwapDecisionCardProps {
   decision: AgentSwapDecision;
 }
 
-type TxPhase = "approve" | "swap" | "transfer";
+type TxPhase = "cancel" | "approve" | "swap";
 
 const CHAIN_IDS: Record<string, number> = {
   ethereum: mainnet.id,
@@ -27,12 +27,9 @@ const CHAIN_NAMES: Record<number, string> = {
 };
 
 function phaseLabel(direction: "ETH_TO_USDT" | "USDT_TO_ETH", phase: TxPhase): string {
-  if (direction === "ETH_TO_USDT") {
-    return phase === "swap" ? "Sign Swap (ETH → USDT)" : "Sign Transfer (USDT)";
-  }
+  if (phase === "cancel") return "Sign Reset Approval (USDT)";
   if (phase === "approve") return "Sign Approve (USDT)";
-  if (phase === "swap") return "Sign Swap (USDT → ETH)";
-  return "Sign Transfer (ETH)";
+  return direction === "ETH_TO_USDT" ? "Sign Swap (ETH → USDT)" : "Sign Swap (USDT → ETH)";
 }
 
 export function SwapDecisionCard({ decision }: SwapDecisionCardProps) {
@@ -45,37 +42,23 @@ export function SwapDecisionCard({ decision }: SwapDecisionCardProps) {
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const { direction, chain, transferTo, transferAmount, txCount, approveTx, swapTx, transferTx } = decision;
+  const { direction, chain, transferTo, transferAmount, txCount, steps } = decision;
 
   const targetChainId = CHAIN_IDS[chain.toLowerCase()];
   const isWrongChain = targetChainId === undefined || currentChainId !== targetChainId;
   const targetChainName = CHAIN_NAMES[targetChainId] ?? chain;
   const currentChainName = CHAIN_NAMES[currentChainId] ?? `Chain ${currentChainId}`;
 
-  const txQueue: { phase: TxPhase; tx: UnsignedTx }[] = (() => {
-    if (direction === "ETH_TO_USDT") {
-      return [
-        { phase: "swap" as TxPhase, tx: swapTx },
-        { phase: "transfer" as TxPhase, tx: transferTx },
-      ];
-    }
-    if (!approveTx) {
-      return [];
-    }
-    return [
-      { phase: "approve" as TxPhase, tx: approveTx },
-      { phase: "swap" as TxPhase, tx: swapTx },
-      { phase: "transfer" as TxPhase, tx: transferTx },
-    ];
-  })();
+  // 後端已依授權狀況決定步驟（cancel / approve 視需要出現），swap 一定是最後一步
+  const txQueue: { phase: TxPhase; tx: UnsignedTx }[] = steps ?? [];
 
-  const isComplete = txHashes.length === txCount;
+  const isComplete = txQueue.length > 0 && txHashes.length === txQueue.length;
   const submittingRef = useRef(false);
 
   const handleProceed = async () => {
-    if (submittingRef.current || isComplete || txQueue.length === 0) return;
-    if (!approveTx && direction === "USDT_TO_ETH") {
-      setError("Missing approve transaction data. Please try again.");
+    if (submittingRef.current || isComplete) return;
+    if (txQueue.length === 0 || txQueue[txQueue.length - 1].phase !== "swap") {
+      setError("Missing swap transaction data. Please try again.");
       return;
     }
     submittingRef.current = true;

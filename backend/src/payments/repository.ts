@@ -4,6 +4,7 @@ import {
   IdempotencyConflictError,
   InvalidTransitionError,
   NotFoundError,
+  PaymentExpiredError,
   PaymentNotActiveError,
   StaleStateError,
   StepOrderError,
@@ -168,6 +169,14 @@ export async function createPayment(
   return { payment, created: false };
 }
 
+export async function findPaymentByKey(db: Db, userAddress: string, idempotencyKey: string): Promise<Payment | null> {
+  const r = await db.query(`SELECT * FROM payments WHERE user_address = $1 AND idempotency_key = $2`, [
+    lower(userAddress),
+    idempotencyKey,
+  ]);
+  return r.rowCount ? toPayment(r.rows[0]) : null;
+}
+
 export async function getPayment(db: Db, id: string): Promise<Payment | null> {
   const r = await db.query(`SELECT * FROM payments WHERE id = $1`, [id]);
   return r.rowCount ? toPayment(r.rows[0]) : null;
@@ -209,6 +218,8 @@ export interface TransitionPaymentInput {
   detail?: unknown;
   /** 使用者確認時鎖定 intent；進入 CREATED / CANCELLED / EXPIRED 以外的狀態一定要有 */
   intentHash?: string;
+  /** 重設期限（確認時重新給一段簽名時間） */
+  expiresAt?: Date;
 }
 
 export async function transitionPayment(db: Db, input: TransitionPaymentInput): Promise<Payment> {
@@ -225,10 +236,11 @@ export async function transitionPayment(db: Db, input: TransitionPaymentInput): 
         SET status = $1,
             version = version + 1,
             intent_hash = COALESCE($2, intent_hash),
+            expires_at = COALESCE($6, expires_at),
             updated_at = now()
       WHERE id = $3 AND status = $4 AND version = $5
       RETURNING *`,
-    [input.to, input.intentHash ?? null, input.id, current.status, input.expectedVersion]
+    [input.to, input.intentHash ?? null, input.id, current.status, input.expectedVersion, input.expiresAt ?? null]
   );
   if (updated.rowCount !== 1) throw new StaleStateError("payment", input.id);
 
@@ -333,6 +345,10 @@ export async function transitionStep(db: Db, input: TransitionStepInput): Promis
     const p = toPayment(pr.rows[0]);
     if (p.status !== "AWAITING_SIGNATURE" && p.status !== "PROCESSING") {
       throw new PaymentNotActiveError(p.id, p.status);
+    }
+    // 還沒有任何步驟送出（AWAITING_SIGNATURE）時才看期限；已經 PROCESSING 代表錢在移動，要讓使用者簽完
+    if (p.status === "AWAITING_SIGNATURE" && p.expiresAt.getTime() <= Date.now()) {
+      throw new PaymentExpiredError(p.id);
     }
     // 步驟必須依序：前面的步驟都已上鏈成功（CONFIRMED 或 FINALIZED）才能開始這一步
     const blocking = await db.query(
@@ -448,9 +464,17 @@ export async function claimSteps(db: Db, opts: ClaimOptions): Promise<PaymentSte
  * 開一張對帳問題單。同一筆支付單、同一種問題未結案時只會有一張（uq_recon_open），
  * Watcher 每一輪重複偵測到也不會重複開單。回傳是否真的新開了一張。
  */
+/** 與 migration 0006 的 recon_kind CHECK 一致 */
+export type ReconciliationKind =
+  | "TX_MISMATCH"
+  | "REPLACED_BY_OTHER_TX"
+  | "NONCE_LOOKUP_FAILED"
+  | "STUCK"
+  | "SETTLEMENT_MISMATCH";
+
 export async function openReconciliationIssue(
   db: Db,
-  input: { paymentId: string; kind: string; detail: unknown }
+  input: { paymentId: string; kind: ReconciliationKind; detail: unknown }
 ): Promise<boolean> {
   const r = await db.query(
     `INSERT INTO reconciliation_issues (payment_id, kind, detail)

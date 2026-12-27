@@ -24,12 +24,19 @@ function overrideUrl(chain: SupportedChain): string | undefined {
   return process.env[`RPC_URL_${chain.toUpperCase()}`] || undefined;
 }
 
+/**
+ * RPC 讀取的重試交給 viem：http transport 對 429／5xx 與網路錯誤做指數退避重試。
+ * 這裡明確寫出次數與起始間隔，不依賴預設值。送交易不經過後端（非託管），不會被重試。
+ */
+const RPC_RETRY = { retryCount: 3, retryDelay: 200 } as const;
+
 function chainTransport(chain: SupportedChain, alchemyNetwork: string) {
   const override = overrideUrl(chain);
-  if (override) return http(override);
-  const publicTransport = http(PUBLIC_RPC[chain]);
+  if (override) return http(override, RPC_RETRY);
+  const publicTransport = http(PUBLIC_RPC[chain], RPC_RETRY);
   if (!ALCHEMY_API_KEY) return publicTransport;
-  return fallback([http(alchemyUrl(alchemyNetwork)), publicTransport]);
+  // 主要節點重試失敗後才換備用節點
+  return fallback([http(alchemyUrl(alchemyNetwork), RPC_RETRY), publicTransport]);
 }
 
 // Lazy singletons — created on first access

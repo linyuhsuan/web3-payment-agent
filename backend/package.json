@@ -17,7 +17,8 @@
     "verify:policy": "tsx scripts/verify/policy.ts",
     "watcher": "tsx src/watcher/index.ts",
     "verify:3b": "tsx scripts/verify/3b.ts",
-    "e2e:fork": "tsx scripts/e2e/fork.ts"
+    "e2e:fork": "tsx scripts/e2e/fork.ts",
+    "verify:3c": "tsx scripts/verify/3c.ts"
   },
   "dependencies": {
     "@google/genai": "^1.0.0",

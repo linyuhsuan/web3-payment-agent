@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { closePool, getPool } from "../db/pool";
 import { claimSteps } from "../payments/repository";
+import { runMaintenance } from "../payments/maintenance";
 import { viemChainReader, type ChainReader } from "./chain";
 import { processStep, type StepOutcome, type WatcherConfig } from "./process";
 
@@ -21,6 +22,8 @@ const env = z
     WATCHER_UNKNOWN_RELEASE_MS: z.coerce.number().int().positive().default(600_000),
     WATCHER_STUCK_AFTER_MS: z.coerce.number().int().positive().default(1_800_000),
     WATCHER_NONCE_LOOKBACK_BLOCKS: z.coerce.number().int().positive().default(5_000),
+    // 過期、對帳單結案、完成後對帳、清理：不需要每 5 秒跑
+    WATCHER_MAINTENANCE_MS: z.coerce.number().int().positive().default(60_000),
   })
   .parse(process.env);
 
@@ -82,11 +85,23 @@ async function main() {
   process.on("SIGINT", stop);
 
   console.log(`[watcher] started as ${workerId}, interval ${env.WATCHER_INTERVAL_MS}ms`);
+  let lastMaintenance = 0;
   while (!stopping) {
     try {
       await tick(opts);
     } catch (e) {
       console.error("[watcher] tick failed:", (e as Error).message);
+    }
+    if (Date.now() - lastMaintenance >= env.WATCHER_MAINTENANCE_MS) {
+      lastMaintenance = Date.now();
+      try {
+        const m = await runMaintenance(opts.chain);
+        if (m.expired || m.resolved || m.reconciled.ok || m.reconciled.mismatched) {
+          console.log(`[watcher] maintenance ${JSON.stringify(m)}`);
+        }
+      } catch (e) {
+        console.error("[watcher] maintenance failed:", (e as Error).message);
+      }
     }
     await new Promise((r) => setTimeout(r, env.WATCHER_INTERVAL_MS));
   }

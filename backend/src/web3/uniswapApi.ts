@@ -1,3 +1,5 @@
+import { parseRetryAfter, withRetry } from "../lib/retry";
+
 const UNISWAP_API_BASE = "https://trade-api.gateway.uniswap.org/v1";
 
 function buildHeaders(): Record<string, string> {
@@ -13,17 +15,27 @@ function buildHeaders(): Record<string, string> {
 
 export type UniswapPath = "/quote" | "/swap" | "/check_approval";
 
+/**
+ * 三個端點都只是「計算」（報價、查授權、產生未簽名的 calldata），沒有副作用，可以安全重試。
+ * 429／5xx／網路錯誤會退避重試，有 Retry-After 就照它等；400／404 這類請求本身的錯誤直接回報。
+ */
 export async function uniswapPost(path: UniswapPath, body: unknown): Promise<unknown> {
-  const res = await fetch(`${UNISWAP_API_BASE}${path}`, {
-    method: "POST",
-    headers: buildHeaders(),
-    body: JSON.stringify(body),
+  return withRetry(async () => {
+    const res = await fetch(`${UNISWAP_API_BASE}${path}`, {
+      method: "POST",
+      headers: buildHeaders(),
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      const text = await res.text();
+      throw Object.assign(new Error(text), {
+        status: res.status,
+        body: text,
+        retryAfterMs: parseRetryAfter(res.headers.get("retry-after")),
+      });
+    }
+    return res.json();
   });
-  if (!res.ok) {
-    const text = await res.text();
-    throw Object.assign(new Error(text), { status: res.status, body: text });
-  }
-  return res.json();
 }
 
 /**

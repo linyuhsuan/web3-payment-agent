@@ -40,7 +40,8 @@ const MAX_ITERATIONS = 10;
 export async function runPlanner(
   conversationHistory: ConversationMessage[],
   walletAddress: `0x${string}`,
-  onEvent: (event: AgentEvent) => void
+  onEvent: (event: AgentEvent) => void,
+  options: { messageId?: string } = {}
 ): Promise<ConversationMessage[]> {
   if (!isAddress(walletAddress)) {
     throw new Error("Invalid wallet address");
@@ -95,7 +96,7 @@ export async function runPlanner(
             { code: "UNKNOWN_TOOL" }
           );
         }
-        const result = await executor(boundArgs, { userAddress: walletAddress, messages });
+        const result = await executor(boundArgs, { userAddress: walletAddress, messages, messageId: options.messageId });
         onEvent({ type: "tool_result", tool: name, result });
 
         // 已通過 Policy 並建立好的支付單（CREATED）：前端拿 paymentId 讓使用者確認

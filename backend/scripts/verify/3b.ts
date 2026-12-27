@@ -87,6 +87,9 @@ class FakeChain implements ChainReader {
   async getBlockTransactions(_c: number, block: bigint) {
     return [...this.txs.values()].filter((t) => t.block === block);
   }
+  async getBalance() {
+    return 0n;
+  }
 }
 
 /* ----------------------------- 測試資料 ----------------------------- */

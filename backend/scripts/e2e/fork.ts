@@ -39,6 +39,7 @@ import { proposeIntent } from "../../src/payments/propose";
 import { getPayment, getSteps, type PaymentStep } from "../../src/payments/repository";
 import { viemChainReader } from "../../src/watcher/chain";
 import { processStep, type StepOutcome } from "../../src/watcher/process";
+import { reconcileCompletedPayments } from "../../src/payments/maintenance";
 import { USDT_ADDRESSES } from "../../src/web3/constants";
 
 const USDT = USDT_ADDRESSES.arbitrum as Address;
@@ -250,6 +251,9 @@ async function happyPath() {
   await finalize(paymentId);
   check("區塊 finalized → FINALIZED、支付單 COMPLETED", (await step0(paymentId)).status === "FINALIZED" && (await status(paymentId)) === "COMPLETED");
   check("收款人真的收到 10 USDT（讀鏈上餘額）", (await usdtOf(payee)) === parseUnits("10", 6), `balance=${await usdtOf(payee)}`);
+
+  const rec = await reconcileCompletedPayments(viemChainReader, { paymentIds: [paymentId] });
+  check("完成後對帳：從真實的 USDT Transfer 事件確認收款人收到 10 USDT", rec.ok === 1 && rec.mismatched === 0, JSON.stringify(rec));
 }
 
 async function unreportedAndWalletBusy() {

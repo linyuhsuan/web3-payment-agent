@@ -6,6 +6,7 @@ import {
   IdempotencyConflictError,
   InvalidTransitionError,
   NotFoundError,
+  PaymentExpiredError,
   PaymentNotActiveError,
   StaleStateError,
   StepOrderError,
@@ -18,6 +19,7 @@ function mapDomainError(err: unknown): { status: number; code: string } | null {
   if (err instanceof InvalidTransitionError) return { status: 409, code: "INVALID_TRANSITION" };
   if (err instanceof StepOrderError) return { status: 409, code: "STEP_ORDER" };
   if (err instanceof PaymentNotActiveError) return { status: 409, code: "PAYMENT_NOT_ACTIVE" };
+  if (err instanceof PaymentExpiredError) return { status: 410, code: "PAYMENT_EXPIRED" };
   if (err instanceof PolicyViolationError) return { status: 422, code: err.code };
   if (err instanceof PreflightError) return { status: 422, code: err.code };
   // 資料庫唯一約束是最後防線：應用程式檢查漏掉的併發情況在這裡被擋下，轉成可理解的 409
@@ -26,6 +28,9 @@ function mapDomainError(err: unknown): { status: number; code: string } | null {
     return { status: 409, code: "WALLET_BUSY" };
   }
   if (pg.code === "23505" && pg.constraint === "uq_tx_hash") return { status: 409, code: "TX_HASH_IN_USE" };
+  // 等鎖或查詢超過上限（db/pool.ts 的 SET LOCAL）：暫時性的，請客戶端稍後重試
+  if (pg.code === "55P03") return { status: 503, code: "LOCK_TIMEOUT" };
+  if (pg.code === "57014") return { status: 503, code: "QUERY_TIMEOUT" };
   return null;
 }
 
@@ -68,7 +73,9 @@ export function errorMiddleware(
         ? "Another payment from this wallet on this chain is waiting for a signature; finish or resolve it first"
         : mapped.code === "TX_HASH_IN_USE"
           ? "This transaction hash is already recorded for another step"
-          : (err as Error).message;
+          : mapped.code === "LOCK_TIMEOUT" || mapped.code === "QUERY_TIMEOUT"
+            ? "The server is busy with this payment; please retry shortly"
+            : (err as Error).message;
     res.status(mapped.status).json({ error: message, code: mapped.code });
     return;
   }

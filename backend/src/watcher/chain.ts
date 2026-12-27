@@ -16,10 +16,18 @@ export interface ChainTx {
   chainId?: number;
 }
 
+export interface ChainLog {
+  address: string;
+  topics: string[];
+  data: string;
+}
+
 export interface ChainReceipt {
   status: "success" | "reverted";
   blockNumber: bigint;
   blockHash: string;
+  /** 定時對帳用：看 ERC-20 Transfer 事件確認收款人實際收到多少 */
+  logs?: ChainLog[];
 }
 
 export interface ChainReader {
@@ -31,6 +39,8 @@ export interface ChainReader {
   /** 鏈回報的 finalized 區塊高度；各鏈的 finality 規則不同，交給節點判斷，不自己數確認數 */
   getFinalizedBlockNumber(chainId: number): Promise<bigint>;
   getBlockTransactions(chainId: number, blockNumber: bigint): Promise<ChainTx[]>;
+  /** 某個區塊時的原生幣餘額（定時對帳確認收款人收到 ETH；需要 archive 節點） */
+  getBalance(chainId: number, address: string, blockNumber: bigint): Promise<bigint>;
 }
 
 function chainName(chainId: number): SupportedChain {
@@ -55,7 +65,12 @@ export const viemChainReader: ChainReader = {
   async getReceipt(chainId, hash) {
     try {
       const r = await getClient(chainName(chainId)).getTransactionReceipt({ hash: hash as Hash });
-      return { status: r.status, blockNumber: r.blockNumber, blockHash: r.blockHash };
+      return {
+        status: r.status,
+        blockNumber: r.blockNumber,
+        blockHash: r.blockHash,
+        logs: r.logs.map((l) => ({ address: l.address, topics: [...l.topics], data: l.data })),
+      };
     } catch (e) {
       if (e instanceof TransactionReceiptNotFoundError) return null;
       throw e;
@@ -87,6 +102,10 @@ export const viemChainReader: ChainReader = {
   async getFinalizedBlockNumber(chainId) {
     const block = await getClient(chainName(chainId)).getBlock({ blockTag: "finalized" });
     return block.number;
+  },
+
+  async getBalance(chainId, address, blockNumber) {
+    return getClient(chainName(chainId)).getBalance({ address: address as `0x${string}`, blockNumber });
   },
 
   async getBlockTransactions(chainId, blockNumber) {

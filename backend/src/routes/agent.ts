@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Router } from "express";
 import { z } from "zod";
 import { runPlanner } from "../agent/planner";
@@ -13,6 +14,8 @@ const bodySchema = z.object({
   message: z.string().trim().min(1).max(2000),
   // 過渡期：AUTH_ENFORCED 未開且沒有 token 時，才會用到這個欄位
   walletAddress: z.string().optional(),
+  // 前端每則訊息產生一次、網路重送時沿用：同一則訊息重送不會多出一筆付款提議
+  messageId: z.string().uuid().optional(),
 });
 
 // SSE route — error middleware cannot set headers after stream opens,
@@ -21,20 +24,22 @@ router.post(
   "/",
   // 1) 驗證請求內容與身分（身分以 token 為準；請求裡的 walletAddress 與 token 不符會被拒絕）
   asyncHandler(async (req, res, next) => {
-    const { message, walletAddress } = bodySchema.parse(req.body);
+    const { message, walletAddress, messageId } = bodySchema.parse(req.body);
     await resolveUser(req, walletAddress);
     res.locals.message = message;
+    // 沒帶就在這次請求產生：擋得住模型在同一輪重試，擋不住前端重送
+    res.locals.messageId = messageId ?? randomUUID();
     next();
   }),
   // 2) 依已驗證的地址限流（LLM 呼叫有成本）
   agentLimiter,
   // 3) 開始串流
   asyncHandler(async (req, res) => {
-    await handle(req.userAddress as string, res.locals.message as string, res);
+    await handle(req.userAddress as string, res.locals.message as string, res.locals.messageId as string, res);
   })
 );
 
-async function handle(address: string, message: string, res: import("express").Response) {
+async function handle(address: string, message: string, messageId: string, res: import("express").Response) {
   const session = await getSession(address);
   session.lastAccess = Date.now();
 
@@ -60,7 +65,7 @@ async function handle(address: string, message: string, res: import("express").R
     );
 
     const updatedMessages = await Promise.race([
-      runPlanner(initialMessages, address as `0x${string}`, (event) => send(event.type, event)),
+      runPlanner(initialMessages, address as `0x${string}`, (event) => send(event.type, event), { messageId }),
       timeout,
     ]);
 

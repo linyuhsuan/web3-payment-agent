@@ -118,6 +118,14 @@ export class PaymentNotActiveError extends Error {
   }
 }
 
+/** 支付單已過期（確認後的簽名期限已過），不能再開始簽名 */
+export class PaymentExpiredError extends Error {
+  constructor(readonly paymentId: string) {
+    super(`Payment ${paymentId} has expired; please create a new one`);
+    this.name = "PaymentExpiredError";
+  }
+}
+
 export class NotFoundError extends Error {
   constructor(readonly entity: "payment" | "step", readonly id: string) {
     super(`${entity} not found: ${id}`);

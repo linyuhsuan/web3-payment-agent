@@ -175,6 +175,8 @@ export function getTools(flow: PaymentFlow = getPaymentFlow()): Tool[] {
 export interface ToolContext {
   userAddress: string;
   messages: unknown[];
+  /** 這一輪的使用者訊息 id：proposeIntent 用它產生可重現的 idempotency key */
+  messageId?: string;
 }
 
 /** 先以 zod 驗證並正規化模型傳來的參數，通過才呼叫工具；失敗以 INVALID_TOOL_INPUT 回給模型 */

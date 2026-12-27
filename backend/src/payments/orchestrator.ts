@@ -28,6 +28,12 @@ const PHASE_TO_KIND: Record<SwapStepPhase, StepKind> = {
   swap: "SWAP",
 };
 
+/** 確認後到「第一步送出」之間的期限；送出後支付單進入 PROCESSING，不再受期限限制 */
+function signingWindowMs(): number {
+  const v = Number(process.env.PAYMENT_SIGNING_WINDOW_MS);
+  return Number.isFinite(v) && v > 0 ? v : 30 * 60_000;
+}
+
 /** 讀取支付單並確認屬於該使用者；不屬於一律回 404，不洩漏別人的支付單是否存在 */
 export async function loadOwnedPayment(id: string, user: string): Promise<Payment> {
   const p = await getPayment(getPool(), id);
@@ -126,6 +132,8 @@ export async function confirmPayment(user: string, paymentId: string): Promise<P
         expectedVersion: payment.version,
         actor: "user",
         intentHash: hashObject(intent),
+        // 確認時重新給一段簽名時間：提議時的期限可能快到了，多步驟付款會來不及簽完
+        expiresAt: new Date(Date.now() + signingWindowMs()),
         detail: { route: intent.route, steps: built.steps.length },
       });
       const steps = await addSteps(
@@ -157,14 +165,14 @@ export async function getPaymentView(user: string, paymentId: string): Promise<P
   return { payment, steps: await getSteps(getPool(), payment.id) };
 }
 
-/** 取消：只有在還沒有任何步驟進入簽名流程時才允許 */
+/** 取消：只有在還沒有任何步驟送出時才允許（READY，或使用者在錢包拒簽後的 REJECTED） */
 export async function cancelPayment(user: string, paymentId: string): Promise<PaymentView> {
   return withTransaction(async (c) => {
     // 鎖住支付單列，避免與「開始簽名」同時發生
     await c.query("SELECT 1 FROM payments WHERE id = $1 FOR UPDATE", [paymentId]);
     const payment = await loadOwnedPaymentWith(c, paymentId, user);
     const steps = await getSteps(c, payment.id);
-    if (steps.some((s) => s.status !== "READY")) {
+    if (steps.some((s) => s.status !== "READY" && s.status !== "REJECTED")) {
       throw new AppError(409, "A transaction has already been started; this payment can no longer be cancelled");
     }
     const updated = await transitionPayment(c, {

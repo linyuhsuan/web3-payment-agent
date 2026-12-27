@@ -14,7 +14,10 @@
     "migrate:down": "node-pg-migrate down -j sql --envPath .env",
     "verify:3a": "tsx scripts/verify/3a.ts",
     "verify:auth": "tsx scripts/verify/auth.ts",
-    "verify:policy": "tsx scripts/verify/policy.ts"
+    "verify:policy": "tsx scripts/verify/policy.ts",
+    "watcher": "tsx src/watcher/index.ts",
+    "verify:3b": "tsx scripts/verify/3b.ts",
+    "e2e:fork": "tsx scripts/e2e/fork.ts"
   },
   "dependencies": {
     "@google/genai": "^1.0.0",

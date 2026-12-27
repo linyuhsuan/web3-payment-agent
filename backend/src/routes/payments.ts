@@ -10,6 +10,7 @@ import {
   confirmPayment,
   getPaymentView,
   reportRejected,
+  reportSubmitted,
   startSigning,
 } from "../payments/orchestrator";
 
@@ -26,6 +27,7 @@ router.use(paymentLimiter);
 
 const idParam = z.string().uuid();
 const stepParam = z.coerce.number().int().min(0).max(20);
+const submittedBody = z.object({ txHash: z.string().regex(/^0x[0-9a-fA-F]{64}$/, "txHash must be a 32-byte hex string") });
 
 router.get(
   "/",
@@ -70,6 +72,20 @@ router.post(
   "/:id/steps/:n/rejected",
   asyncHandler(async (req, res) => {
     const step = await reportRejected(req.userAddress as string, idParam.parse(req.params.id), stepParam.parse(req.params.n));
+    res.json({ step });
+  })
+);
+
+router.post(
+  "/:id/steps/:n/submitted",
+  asyncHandler(async (req, res) => {
+    const { txHash } = submittedBody.parse(req.body);
+    const step = await reportSubmitted(
+      req.userAddress as string,
+      idParam.parse(req.params.id),
+      stepParam.parse(req.params.n),
+      txHash
+    );
     res.json({ step });
   })
 );

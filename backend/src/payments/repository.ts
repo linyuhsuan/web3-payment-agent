@@ -52,6 +52,9 @@ export interface PaymentStep {
   status: StepStatus;
   confirmations: number;
   revertReason: string | null;
+  /** 交易所在的區塊；reorg 時清空 */
+  blockNumber: string | null;
+  blockHash: string | null;
   version: number;
   createdAt: Date;
   updatedAt: Date;
@@ -90,6 +93,8 @@ function toStep(r: any): PaymentStep {
     status: r.status,
     confirmations: r.confirmations,
     revertReason: r.revert_reason,
+    blockNumber: r.block_number,
+    blockHash: r.block_hash,
     version: r.version,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
@@ -166,6 +171,18 @@ export async function createPayment(
 export async function getPayment(db: Db, id: string): Promise<Payment | null> {
   const r = await db.query(`SELECT * FROM payments WHERE id = $1`, [id]);
   return r.rowCount ? toPayment(r.rows[0]) : null;
+}
+
+/**
+ * 鎖住支付單列（FOR UPDATE），之後才能改它的步驟或狀態。
+ * 會同時改支付單與步驟的交易一律「先鎖支付單、再動步驟」，順序固定就不會 deadlock。
+ * 直接拿 exclusive lock：若先 FOR SHARE 再 UPDATE，兩個請求都持有 share lock 後
+ * 互相等對方放手才能升級，就會 deadlock。
+ */
+export async function lockPayment(db: Db, id: string): Promise<Payment> {
+  const r = await db.query(`SELECT * FROM payments WHERE id = $1 FOR UPDATE`, [id]);
+  if (!r.rowCount) throw new NotFoundError("payment", id);
+  return toPayment(r.rows[0]);
 }
 
 export async function listPayments(
@@ -293,6 +310,10 @@ export interface TransitionStepInput {
   confirmations?: number;
   revertReason?: string;
   expectedNonce?: string;
+  blockNumber?: string;
+  blockHash?: string;
+  /** reorg：交易所在的區塊已不在正式鏈上，清空區塊資訊與確認數 */
+  clearBlock?: boolean;
 }
 
 export async function transitionStep(db: Db, input: TransitionStepInput): Promise<PaymentStep> {
@@ -332,18 +353,23 @@ export async function transitionStep(db: Db, input: TransitionStepInput): Promis
             confirmations = COALESCE($3, confirmations),
             revert_reason = COALESCE($4, revert_reason),
             expected_nonce = COALESCE($5, expected_nonce),
+            block_number = CASE WHEN $9 THEN NULL ELSE COALESCE($10, block_number) END,
+            block_hash = CASE WHEN $9 THEN NULL ELSE COALESCE($11, block_hash) END,
             updated_at = now()
       WHERE id = $6 AND status = $7 AND version = $8
       RETURNING *`,
     [
       input.to,
       input.txHash ? lower(input.txHash) : null,
-      input.confirmations ?? null,
+      input.clearBlock ? 0 : input.confirmations ?? null,
       input.revertReason ?? null,
       input.expectedNonce ?? null,
       input.id,
       current.status,
       input.expectedVersion,
+      input.clearBlock ?? false,
+      input.blockNumber ?? null,
+      input.blockHash ? lower(input.blockHash) : null,
     ]
   );
   if (updated.rowCount !== 1) throw new StaleStateError("step", input.id);
@@ -357,4 +383,80 @@ export async function transitionStep(db: Db, input: TransitionStepInput): Promis
     detail: input.detail,
   });
   return toStep(updated.rows[0]);
+}
+
+/**
+ * 只更新確認數，不改狀態（CONFIRMED 還沒到 finality 時每一輪都會呼叫）。
+ * 同樣有版本檢查；不寫稽核事件，避免每一輪都多一筆紀錄。
+ */
+export async function updateStepConfirmations(
+  db: Db,
+  input: { id: string; expectedVersion: number; confirmations: number }
+): Promise<PaymentStep> {
+  const r = await db.query(
+    `UPDATE payment_transactions
+        SET confirmations = $1, version = version + 1
+      WHERE id = $2 AND version = $3
+      RETURNING *`,
+    [input.confirmations, input.id, input.expectedVersion]
+  );
+  if (r.rowCount !== 1) throw new StaleStateError("step", input.id);
+  return toStep(r.rows[0]);
+}
+
+/* ------------------------------ watcher ------------------------------- */
+
+export interface ClaimOptions {
+  workerId: string;
+  limit: number;
+  leaseMs: number;
+  /** SIGNING 超過這段時間沒有回報，Watcher 才接手查鏈 */
+  signingTimeoutMs: number;
+}
+
+/**
+ * Watcher 以 lease 認領要檢查的步驟。
+ * - FOR UPDATE SKIP LOCKED：多個 Watcher 同時認領時各拿不同的列，不會互相等待
+ * - 認領後這個交易就結束（只寫 claimed_by / lease_until），查鏈時不持有任何鎖
+ * - lease 到期前不會被再次認領，所以 lease 長度同時是每一步的輪詢間隔
+ * 正確性不靠 lease：寫回結果時一律經過版本檢查，lease 只是避免多實例重複查鏈。
+ */
+export async function claimSteps(db: Db, opts: ClaimOptions): Promise<PaymentStep[]> {
+  const r = await db.query(
+    `UPDATE payment_transactions
+        SET claimed_by = $1,
+            lease_until = now() + make_interval(secs => $2::double precision / 1000)
+      WHERE id IN (
+        SELECT t.id FROM payment_transactions t
+          JOIN payments p ON p.id = t.payment_id
+         WHERE t.status IN ('SIGNING', 'UNKNOWN', 'SUBMITTED', 'CONFIRMED')
+           AND p.status <> 'NEEDS_REVIEW'
+           AND (t.lease_until IS NULL OR t.lease_until < now())
+           AND (t.status <> 'SIGNING'
+                OR t.updated_at < now() - make_interval(secs => $3::double precision / 1000))
+         ORDER BY t.lease_until NULLS FIRST
+         LIMIT $4
+         FOR UPDATE OF t SKIP LOCKED
+      )
+      RETURNING *`,
+    [opts.workerId, opts.leaseMs, opts.signingTimeoutMs, opts.limit]
+  );
+  return r.rows.map(toStep);
+}
+
+/**
+ * 開一張對帳問題單。同一筆支付單、同一種問題未結案時只會有一張（uq_recon_open），
+ * Watcher 每一輪重複偵測到也不會重複開單。回傳是否真的新開了一張。
+ */
+export async function openReconciliationIssue(
+  db: Db,
+  input: { paymentId: string; kind: string; detail: unknown }
+): Promise<boolean> {
+  const r = await db.query(
+    `INSERT INTO reconciliation_issues (payment_id, kind, detail)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (payment_id, kind) WHERE resolved_at IS NULL DO NOTHING`,
+    [input.paymentId, input.kind, JSON.stringify(input.detail)]
+  );
+  return r.rowCount === 1;
 }

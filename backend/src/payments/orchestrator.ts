@@ -11,11 +11,13 @@ import {
   addSteps,
   getPayment,
   getSteps,
+  lockPayment,
   transitionPayment,
   transitionStep,
   type Payment,
   type PaymentStep,
 } from "./repository";
+import { submitStep } from "./tracking";
 import { NotFoundError, StaleStateError, type StepKind } from "./states";
 import { checkDailyLimit, getPolicyLimits } from "./policy";
 import { AppError } from "../middleware/errors";
@@ -194,7 +196,18 @@ export async function startSigning(user: string, paymentId: string, stepIndex: n
 
   const chainName = (Object.keys(CHAIN_IDS) as (keyof typeof CHAIN_IDS)[]).find((k) => CHAIN_IDS[k] === step.chainId);
   if (!chainName) throw new AppError(500, "Unknown chain for step");
-  const nonce = await getClient(chainName).getTransactionCount({ address: user as `0x${string}`, blockTag: "pending" });
+  const client = getClient(chainName);
+  const address = user as `0x${string}`;
+
+  // 重簽同一步（拒簽或 UNKNOWN 被放回 READY 之後）時，若上次的 nonce 還沒被用掉就沿用它。
+  // 同一個 nonce 在鏈上只能成交一筆，所以舊簽名就算之後才廣播，也不會和新簽名都成交。
+  let nonce: number;
+  const previous = step.expectedNonce === null ? null : Number(step.expectedNonce);
+  if (previous !== null && (await client.getTransactionCount({ address, blockTag: "latest" })) <= previous) {
+    nonce = previous;
+  } else {
+    nonce = await client.getTransactionCount({ address, blockTag: "pending" });
+  }
 
   const signing = await withTransaction(async (c) => {
     let current = step;
@@ -212,9 +225,45 @@ export async function startSigning(user: string, paymentId: string, stepIndex: n
 
   return {
     step: signing,
-    transaction: { from: signing.expectedFrom, to: signing.expectedTo, data: signing.expectedData, value: signing.expectedValue },
+    // 前端必須把 nonce 一起交給錢包（wagmi sendTransaction 的 nonce 參數），不能讓錢包自己選：
+    // Watcher 以 from + nonce 找回沒有回報的交易，重簽時也靠同一個 nonce 保證不會成交兩次。
+    transaction: {
+      from: signing.expectedFrom,
+      to: signing.expectedTo,
+      data: signing.expectedData,
+      value: signing.expectedValue,
+      nonce,
+    },
     nonceHint: nonce,
   };
+}
+
+/**
+ * 前端回報簽名後拿到的 txHash（SIGNING / UNKNOWN → SUBMITTED）。
+ * 回報當下交易可能還沒被 RPC 節點看到，所以這裡只記錄、不查鏈；
+ * 交易內容與 expected_* 是否一致由 Watcher 比對。
+ * 重複回報同一個 hash 直接回傳目前狀態（前端重送是安全的）。
+ */
+export async function reportSubmitted(
+  user: string,
+  paymentId: string,
+  stepIndex: number,
+  txHash: string
+): Promise<PaymentStep> {
+  const payment = await loadOwnedPayment(paymentId, user);
+  const hash = txHash.toLowerCase();
+  return withTransaction(async (c) => {
+    const locked = await lockPayment(c, payment.id);
+    const step = (await getSteps(c, payment.id)).find((s) => s.stepIndex === stepIndex);
+    if (!step) throw new NotFoundError("step", `${paymentId}#${stepIndex}`);
+
+    if (step.txHash === hash) return step;
+    if (step.txHash) {
+      throw new AppError(409, "This step already has a different transaction hash");
+    }
+    const { step: submitted } = await submitStep(c, locked, step, { txHash: hash, actor: "user" });
+    return submitted;
+  });
 }
 
 /** 使用者在錢包拒絕簽名 */

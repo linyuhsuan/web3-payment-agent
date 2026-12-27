@@ -20,6 +20,12 @@ function mapDomainError(err: unknown): { status: number; code: string } | null {
   if (err instanceof PaymentNotActiveError) return { status: 409, code: "PAYMENT_NOT_ACTIVE" };
   if (err instanceof PolicyViolationError) return { status: 422, code: err.code };
   if (err instanceof PreflightError) return { status: 422, code: err.code };
+  // 資料庫唯一約束是最後防線：應用程式檢查漏掉的併發情況在這裡被擋下，轉成可理解的 409
+  const pg = err as { code?: string; constraint?: string };
+  if (pg.code === "23505" && pg.constraint === "uq_wallet_inflight") {
+    return { status: 409, code: "WALLET_BUSY" };
+  }
+  if (pg.code === "23505" && pg.constraint === "uq_tx_hash") return { status: 409, code: "TX_HASH_IN_USE" };
   return null;
 }
 
@@ -57,7 +63,13 @@ export function errorMiddleware(
   }
   const mapped = mapDomainError(err);
   if (mapped) {
-    res.status(mapped.status).json({ error: (err as Error).message, code: mapped.code });
+    const message =
+      mapped.code === "WALLET_BUSY"
+        ? "Another payment from this wallet on this chain is waiting for a signature; finish or resolve it first"
+        : mapped.code === "TX_HASH_IN_USE"
+          ? "This transaction hash is already recorded for another step"
+          : (err as Error).message;
+    res.status(mapped.status).json({ error: message, code: mapped.code });
     return;
   }
   console.error(err);

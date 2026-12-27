@@ -16,7 +16,17 @@ const PUBLIC_RPC: Record<SupportedChain, string> = {
   polygon: "https://polygon-bor-rpc.publicnode.com",
 };
 
+/**
+ * 每條鏈都可以用 RPC_URL_<CHAIN>（例如 RPC_URL_ARBITRUM）覆寫成單一節點。
+ * 用於本機 mainnet fork（Anvil）的端到端測試：設定後只連這個節點，不再 fallback 到主網。
+ */
+function overrideUrl(chain: SupportedChain): string | undefined {
+  return process.env[`RPC_URL_${chain.toUpperCase()}`] || undefined;
+}
+
 function chainTransport(chain: SupportedChain, alchemyNetwork: string) {
+  const override = overrideUrl(chain);
+  if (override) return http(override);
   const publicTransport = http(PUBLIC_RPC[chain]);
   if (!ALCHEMY_API_KEY) return publicTransport;
   return fallback([http(alchemyUrl(alchemyNetwork)), publicTransport]);

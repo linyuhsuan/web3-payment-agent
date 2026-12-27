@@ -108,7 +108,13 @@ export async function estimateGas(input: EstimateGasInput): Promise<EstimateGasR
     };
   }
 
-  const gasLimit = await client.estimateGas(txForEstimate);
+  // viem 用 account 指定發送者，傳 from 會被忽略：發送者變成零地址，ERC-20 transfer 就會 revert
+  const gasLimit = await client.estimateGas({
+    account: txForEstimate.from,
+    to: txForEstimate.to,
+    data: txForEstimate.data,
+    value: txForEstimate.value,
+  });
   const fees = await client.estimateFeesPerGas();
   const maxFeePerGas = fees.maxFeePerGas ?? fees.gasPrice;
 
